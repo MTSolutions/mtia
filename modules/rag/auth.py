@@ -71,8 +71,9 @@ def require_feature(name: str, detail: str | None = None):
     Client flags are claims the v3 `api` puts in the token at login
     (`api/features.py`): a boolean key of `j_client.data`, or one derived from
     the client's commercial plan — `plantAgent` comes with Ultimate AI
-    (MTS-2613). Only a literal `true` counts. A plan change takes effect on
-    the user's next login, because the claim lives in the token.
+    (MTS-2613). Only a literal `true` counts. A plan upgrade takes effect on
+    the user's next login, because the claim lives in the token. A downgrade
+    does not reach a token already issued: api tokens have no `exp` (MTS-1440).
 
     Returns the verified claims, so an endpoint needs this dependency alone.
     """
