@@ -28,9 +28,12 @@ from modules.documentos import sellos, sesion
 from modules.documentos.config import Config
 from modules.documentos.idp_google import Google, IdpNoResponde, IdpRechazo
 
-VIDA_PEDIDO = 600  # cubre el consentimiento y el paso por el proveedor de identidad
+VIDA_PEDIDO = 600  # la del pedido en el consentimiento, del `state` y de la cookie de login
 VIDA_CODIGO = 60
 VIDA_REFRESH = 30 * 24 * 3600  # cada renovación entrega uno nuevo con su propio plazo
+
+# Ata el consentimiento al navegador que lo vio: su valor es el nonce del pedido.
+COOKIE_LOGIN = "documentos_login"
 
 # Lo que `/authorize` guarda del pedido de Claude, sellado, mientras dura el login.
 _CAMPOS_DEL_PEDIDO = ("client_id", "redirect_uri", "code_challenge", "state", "resource")
@@ -71,10 +74,8 @@ class _Servidor:
         self.config = config
         self.sellos = sellador
         self.idp = idp
-        # Los códigos ya canjeados, de su identificador a su vencimiento. En memoria:
-        # alcanza con un solo proceso de mtia.
-        self._usados: dict[str, float] = {}
-        self._candado = threading.Lock()
+        self._codigos_usados = _Usados(VIDA_CODIGO)
+        self._states_usados = _Usados(VIDA_PEDIDO)
 
     async def metadatos_recurso(self, _request: Request) -> JSONResponse:
         """RFC 9728."""
@@ -100,20 +101,29 @@ class _Servidor:
 
     async def pedir_consentimiento(self, request: Request) -> Response:
         """`GET /authorize`: un pedido inválido es un 400 sin redirección, para que
-        ningún error salga hacia un URI que no está registrado."""
+        ningún error salga hacia un URI que no está registrado. Uno válido muestra el
+        consentimiento y pone la cookie de login con el nonce que lleva el pedido."""
         q = request.query_params
         error = self._validar(q)
         if error:
             return _error(400, *error)
-        pedido = self.sellos.sellar(sellos.PEDIDO, {k: q[k] for k in _CAMPOS_DEL_PEDIDO},
-                                    vida=VIDA_PEDIDO)
+        nonce = secrets.token_urlsafe(32)
+        pedido = self.sellos.sellar(
+            sellos.PEDIDO, dict({k: q[k] for k in _CAMPOS_DEL_PEDIDO}, nonce=nonce),
+            vida=VIDA_PEDIDO)
         pagina = _CONSENTIMIENTO.format(
             host=html.escape(urlsplit(q["redirect_uri"]).netloc),
             action=html.escape(self.config.emisor + "/authorize"), pedido=html.escape(pedido))
         # La pantalla no se puede incrustar: el clic en «Aceptar» es del usuario.
-        return HTMLResponse(pagina, headers={
+        respuesta = HTMLResponse(pagina, headers={
             "Cache-Control": "no-store", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "frame-ancestors 'none'"})
+        # Lax y no Strict: el callback llega desde el proveedor de identidad como una
+        # navegación de primer nivel, y con Strict el navegador no mandaría la cookie.
+        respuesta.set_cookie(COOKIE_LOGIN, nonce, max_age=VIDA_PEDIDO,
+                             path=urlsplit(self.config.emisor).path, secure=True,
+                             httponly=True, samesite="lax")
+        return respuesta
 
     def _validar(self, q) -> tuple[str, str] | None:
         """El primer parámetro que falla, en el orden de la spec: (error, descripción)."""
@@ -134,15 +144,21 @@ class _Servidor:
         return None
 
     async def decidir(self, request: Request) -> Response:
-        """`POST /authorize`, la respuesta del usuario. Al aceptar, el pedido sellado
-        viaja al proveedor de identidad como `state`: su plazo cubre ese paso."""
+        """`POST /authorize`, la respuesta del usuario. Solo cuenta si viene del
+        navegador que vio la pantalla: sin la cookie de login, un sitio ajeno podría
+        enviar el formulario. Al aceptar, el `state` que va al proveedor de
+        identidad es un sello nuevo, de un solo uso."""
         form = await request.form()
         try:
             pedido = self.sellos.abrir(sellos.PEDIDO, form.get("pedido"))
         except sellos.SelloInvalido:
             return _error(400, "invalid_request", "el pedido no es válido o venció")
+        if not _del_navegador(request, pedido):
+            return _error(400, "invalid_request", "el consentimiento es de otro navegador")
         if form.get("decision") == "aceptar":
-            return RedirectResponse(self.idp.url_de_login(form["pedido"]), status_code=302)
+            state = self.sellos.sellar(sellos.ESTADO, {
+                "id": secrets.token_urlsafe(16), "pedido": pedido}, vida=VIDA_PEDIDO)
+            return RedirectResponse(self.idp.url_de_login(state), status_code=302)
         return _a_claude(pedido, error="access_denied")
 
     def volver_del_idp(self, request: Request) -> Response:
@@ -150,9 +166,14 @@ class _Servidor:
         un hilo, y el canje llama al proveedor."""
         q = request.query_params
         try:
-            pedido = self.sellos.abrir(sellos.PEDIDO, q.get("state"))
+            estado = self.sellos.abrir(sellos.ESTADO, q.get("state"))
         except sellos.SelloInvalido:
             return _error(400, "invalid_request", "el state no es válido o venció")
+        pedido = estado["pedido"]
+        # La cookie antes de gastar el `state`: si no, quien tenga el `state` podría
+        # gastarlo e impedir el login del usuario de verdad.
+        if not _del_navegador(request, pedido) or not self._states_usados.usar(estado["id"]):
+            return _a_claude(pedido, error="access_denied")
         if q.get("error") or not q.get("code"):
             return _a_claude(pedido, error="access_denied")
         try:
@@ -191,7 +212,7 @@ class _Servidor:
             return _error(400, "invalid_target", "resource no es este servidor MCP")
         # Recién ahora: un canje que falla no gasta el código, así quien lo intercepte
         # sin el `code_verifier` no puede quemárselo a Claude.
-        if not self._usar(codigo["id"]):
+        if not self._codigos_usados.usar(codigo["id"]):
             return _error(400, "invalid_grant", "el código ya se usó")
         return self._tokens(codigo["usuario"])
 
@@ -216,17 +237,6 @@ class _Servidor:
                           "el proveedor de identidad no respondió")
         return self._tokens(dict(usuario, email=identidad.email))
 
-    def _usar(self, ident: str) -> bool:
-        """Marca el código como usado. False si ya lo estaba."""
-        with self._candado:
-            ahora = sellos.ahora()
-            for vencido in [k for k, vence in self._usados.items() if vence <= ahora]:
-                del self._usados[vencido]
-            if ident in self._usados:
-                return False
-            self._usados[ident] = ahora + VIDA_CODIGO
-            return True
-
     def _tokens(self, usuario: dict) -> JSONResponse:
         """El access token y un refresh token nuevo, sellado con `VIDA_REFRESH`."""
         refresh_token = self.sellos.sellar(sellos.REFRESH, usuario, vida=VIDA_REFRESH)
@@ -236,6 +246,33 @@ class _Servidor:
         return JSONResponse({"access_token": access_token, "token_type": "Bearer",
                              "expires_in": sellos.VIDA_ACCESS, "refresh_token": refresh_token},
                             headers={"Cache-Control": "no-store"})
+
+
+class _Usados:
+    """Los identificadores de un solo uso ya usados, de cada uno a su vencimiento.
+    En memoria: alcanza con un solo proceso de mtia."""
+
+    def __init__(self, vida: int):
+        self._vida = vida
+        self._usados: dict[str, float] = {}
+        self._candado = threading.Lock()
+
+    def usar(self, ident: str) -> bool:
+        """Marca `ident` como usado. False si ya lo estaba."""
+        with self._candado:
+            ahora = sellos.ahora()
+            for vencido in [k for k, vence in self._usados.items() if vence <= ahora]:
+                del self._usados[vencido]
+            if ident in self._usados:
+                return False
+            self._usados[ident] = ahora + self._vida
+            return True
+
+
+def _del_navegador(request: Request, pedido: dict) -> bool:
+    """La cookie de login trae el nonce de `pedido`, comparado en tiempo constante."""
+    cookie = request.cookies.get(COOKIE_LOGIN, "")
+    return hmac.compare_digest(cookie.encode(), pedido["nonce"].encode())
 
 
 def _texto(form, nombre: str) -> str | None:

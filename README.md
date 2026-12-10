@@ -456,8 +456,8 @@ nuevo, y cada refresh token vence a los 30 días de emitido: **la sesión vence
 después de 30 días sin usar el conector**, y entonces Claude pide el login de
 nuevo. No hay almacén de sesiones: el refresh token de Google viaja cifrado
 dentro de los tokens que recibe Claude, y en memoria quedan solo los códigos
-ya usados y el ID token vigente de cada usuario. Por eso un refresh token ya
-rotado sigue valiendo hasta su plazo. Basta un solo proceso de mtia
+y los `state` ya usados y el ID token vigente de cada usuario. Por eso un
+refresh token ya rotado sigue valiendo hasta su plazo. Basta un solo proceso de mtia
 (`uvicorn api:app`, sin `--workers`).
 
 **Cuando Google revoca el acceso** (el usuario quita la aplicación de su cuenta

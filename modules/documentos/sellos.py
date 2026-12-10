@@ -20,7 +20,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-PEDIDO = "pedido"     # el pedido de Claude a /authorize, mientras dura el login
+PEDIDO = "pedido"     # el pedido de Claude a /authorize, en la pantalla de consentimiento
+ESTADO = "estado"     # el `state` que va al proveedor de identidad tras aceptar
 CODIGO = "codigo"     # el código de autorización propio
 REFRESH = "refresh"   # el refresh token que recibe Claude
 GRT = "grt"           # el refresh token del proveedor, dentro del access token

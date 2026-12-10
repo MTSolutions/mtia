@@ -15,7 +15,7 @@ import json
 import re
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
@@ -268,6 +268,16 @@ class Claude:
         """El usuario vuelve de Google al callback con un código, o con lo que diga `params`."""
         return self.http.get(EMISOR + "/google/callback", params=dict(
             {"code": "4/codigo-de-google", "state": query(a_google)["state"]}, **params))
+
+    @contextmanager
+    def otro_navegador(self):
+        """El bloque corre en un navegador sin cookies; al salir vuelven las de antes."""
+        antes = type(self.http.cookies)(self.http.cookies)
+        self.http.cookies = {}
+        try:
+            yield
+        finally:
+            self.http.cookies = antes
 
     def hasta_el_codigo(self):
         """`/authorize`, el consentimiento y Google: la redirección a Claude con el código."""
