@@ -40,6 +40,7 @@ SUB = "110000000000000001"
 EMAIL = "usuario@mtechsol.com"
 REFRESH_GOOGLE = "1//refresh-token-de-google-de-pruebas"  # noqa: secreto -- de mentira
 KID = "clave-de-pruebas"
+URL_SUBIDA = "https://portal.test/docs-api/docs/subidas/token-de-subida"
 # Los valores por omisión del módulo: los del documento de metadatos de cliente de Claude.
 CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
@@ -132,6 +133,19 @@ def objeto(resultado):
 def texto(resultado):
     """El texto del primer bloque de `content`: el mensaje de un error."""
     return resultado["content"][0]["text"]
+
+
+def crear_subida(mcp, docs_api, bearer):
+    """`crear_subida` con `bearer`, con docs-api respondiendo una URL. Devuelve la
+    respuesta HTTP, el resultado y el `Authorization` que recibió docs-api."""
+    docs_api.responder("POST", "/docs/subidas", httpx.Response(200, json={
+        "url": URL_SUBIDA, "expires_at": "2026-12-10T17:15:00Z", "coleccion": "subidos",
+        "stem": "x"}))
+    antes = len(docs_api.pedidos)
+    mcp.iniciar(bearer=bearer)
+    r, resultado = mcp.llamar("crear_subida", {"slug": "x"}, bearer=bearer)
+    [pedido] = docs_api.pedidos[antes:]
+    return r, resultado, pedido.headers["authorization"]
 
 
 def _credencial(bearer):
@@ -270,6 +284,12 @@ class Claude:
         return self.http.post(EMISOR + "/token",
                               data={k: v for k, v in form.items() if v is not None})
 
+    def renovar(self, refresh_token, **cambios):
+        """`/token` con `grant_type=refresh_token`. Un cambio en None quita el campo."""
+        return self.token(**dict({
+            "grant_type": "refresh_token", "refresh_token": refresh_token,
+            "client_id": CLAUDE_CLIENT_ID, "resource": MCP_URL}, **cambios))
+
     def iniciar_sesion(self):
         """El login completo. Devuelve la respuesta de `/token`."""
         r = self.canjear(self.hasta_el_codigo())
@@ -329,8 +349,19 @@ def entorno(monkeypatch, google):
 
 @pytest.fixture
 def app(entorno, monkeypatch, docs_api):
-    """Una app nueva por test: `session_manager.run()` se abre una sola vez por servidor."""
+    """La app con el doble de la sesión, que acepta solo `BEARER`."""
     monkeypatch.setattr(sesion, "credencial", _credencial)
+    return _app(docs_api)
+
+
+@pytest.fixture
+def app_real(entorno, docs_api):
+    """La app con la `credencial` real: acepta el access token que entrega `/token`."""
+    return _app(docs_api)
+
+
+def _app(docs_api):
+    """Una app nueva por test: `session_manager.run()` se abre una sola vez por servidor."""
     servidor = None
 
     @asynccontextmanager
@@ -357,3 +388,19 @@ def mcp(http):
 @pytest.fixture
 def claude(http):
     return Claude(http)
+
+
+@pytest.fixture
+def http_real(app_real):
+    with TestClient(app_real, base_url=ORIGEN, follow_redirects=False) as http:
+        yield http
+
+
+@pytest.fixture
+def mcp_real(http_real):
+    return ClienteMcp(http_real)
+
+
+@pytest.fixture
+def claude_real(http_real):
+    return Claude(http_real)

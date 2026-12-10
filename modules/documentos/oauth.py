@@ -19,11 +19,12 @@ import secrets
 import threading
 from urllib.parse import urlencode, urlsplit
 
+import anyio
 from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from modules.documentos import sellos
+from modules.documentos import sellos, sesion
 from modules.documentos.config import Config
 from modules.documentos.idp_google import Google, IdpNoResponde, IdpRechazo
 
@@ -171,6 +172,8 @@ class _Servidor:
             return _error(401, "invalid_client", "client_id desconocido")
         if form.get("grant_type") == "authorization_code":
             return self._canjear_codigo(form)
+        if form.get("grant_type") == "refresh_token":
+            return await self._renovar(form)
         return _error(400, "unsupported_grant_type", "grant_type no soportado")
 
     def _canjear_codigo(self, form) -> Response:
@@ -189,6 +192,25 @@ class _Servidor:
             return _error(400, "invalid_target", "resource no es este servidor MCP")
         usuario = codigo["usuario"]
         return self._tokens(usuario, self.sellos.sellar(sellos.REFRESH, usuario))
+
+    async def _renovar(self, form) -> Response:
+        """Sin rotación: sin almacén, el servidor no podría invalidar el anterior."""
+        try:
+            usuario = self.sellos.abrir(sellos.REFRESH, form.get("refresh_token"))
+        except sellos.SelloInvalido:
+            return _error(400, "invalid_grant", "el refresh token no es válido")
+        if "resource" in form and form["resource"] != self.config.mcp_url:
+            return _error(400, "invalid_target", "resource no es este servidor MCP")
+        try:
+            # Fuera del event loop: la renovación llama al proveedor.
+            identidad = await anyio.to_thread.run_sync(
+                sesion.renovar, usuario["sub"], usuario["refresh_token"])
+        except IdpRechazo:
+            return _error(400, "invalid_grant", "el proveedor de identidad rechazó la sesión")
+        except IdpNoResponde:
+            return _error(503, "temporarily_unavailable",
+                          "el proveedor de identidad no respondió")
+        return self._tokens(dict(usuario, email=identidad.email), form["refresh_token"])
 
     def _usar(self, ident: str) -> bool:
         """Marca el código como usado. False si ya lo estaba."""

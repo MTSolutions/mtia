@@ -104,7 +104,9 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
     except config.FaltaVariable as falta:
         _no_se_monta(falta.nombre)
         return None
-    oauth.registrar(app, ajustes, Sellos(ajustes.clave_sellado), Google(ajustes))
+    sellador, idp = Sellos(ajustes.clave_sellado), Google(ajustes)
+    sesion.configurar(ajustes, sellador, idp)
+    oauth.registrar(app, ajustes, sellador, idp)
     servidor = crear_servidor(docs_api_url.rstrip("/"), transport)
     # El acceso lo controla la sesión, no el Host: un conector de claude.ai llega
     # con el nombre público del servidor, y el SDK sin configurar solo admite localhost.
