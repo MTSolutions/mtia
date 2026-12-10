@@ -43,7 +43,12 @@ def crear_servidor(docs_api_url: str, transport: httpx.AsyncBaseTransport | None
     @servidor.tool(description="Informa si un documento existe en el portal Documentos, "
                                "su última versión y su URL.")
     async def consultar_documento(slug: str, base: str, ctx: Context) -> dict:
-        raise NotImplementedError
+        documento = await docs_api.consultar(_id_token_del_pedido(ctx), base, slug)
+        if documento is None:
+            return {"existe": False, "coleccion": base, "stem": slug,
+                    "ultima_version": None, "url": None}
+        return {"existe": True, "coleccion": documento["coleccion"], "stem": documento["stem"],
+                "ultima_version": documento["latest_version"], "url": documento["url"]}
 
     return servidor
 

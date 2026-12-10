@@ -6,6 +6,8 @@ este módulo: de docs-api solo toma el `detail` de un 400.
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -24,6 +26,15 @@ class DocsApi:
         """`POST /docs/subidas`: la URL de subida de un solo uso y su vencimiento."""
         cuerpo = {"slug": slug} if base is None else {"slug": slug, "base": base}
         r = await self._pedir(id_token, "POST", "/docs/subidas", json=cuerpo)
+        _exigir_exito(r)
+        return r.json()
+
+    async def consultar(self, id_token: str, base: str, slug: str) -> dict | None:
+        """`GET /docs/{base}/{slug}`: el detalle del documento, o None si no existe."""
+        r = await self._pedir(id_token, "GET",
+                              "/docs/%s/%s" % (quote(base, safe=""), quote(slug, safe="")))
+        if r.status_code == 404:
+            return None
         _exigir_exito(r)
         return r.json()
 
