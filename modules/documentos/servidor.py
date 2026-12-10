@@ -19,6 +19,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from modules.documentos import sesion
+from modules.documentos.docsapi import DocsApi
 
 log = logging.getLogger(__name__)
 
@@ -31,11 +32,13 @@ def crear_servidor(docs_api_url: str, transport: httpx.AsyncBaseTransport | None
     """El servidor MCP con sus dos herramientas. `transport` lo pasan los tests
     para reemplazar docs-api."""
     servidor = MCPServer("documentos")
+    docs_api = DocsApi(docs_api_url, transport)
 
     @servidor.tool(description="Pide una URL de un solo uso para subir el zip de un "
                                "documento al portal Documentos.")
     async def crear_subida(slug: str, ctx: Context, base: str | None = None) -> dict:
-        raise NotImplementedError
+        subida = await docs_api.crear_subida(_id_token_del_pedido(ctx), slug, base)
+        return {k: subida[k] for k in ("url", "expires_at", "coleccion", "stem")}
 
     @servidor.tool(description="Informa si un documento existe en el portal Documentos, "
                                "su última versión y su URL.")
@@ -43,6 +46,10 @@ def crear_servidor(docs_api_url: str, transport: httpx.AsyncBaseTransport | None
         raise NotImplementedError
 
     return servidor
+
+
+def _id_token_del_pedido(ctx: Context) -> str:
+    return ctx.request_context.request.scope[_ID_TOKEN]
 
 
 class _ConSesion:
