@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 
 from modules.documentos import config, montar
 
-from .conftest import CLAVE_SELLADO, GOOGLE_CLIENT_ID, GOOGLE_SECRETO, MCP_URL, RUTA
+from .conftest import (CLAVE_SELLADO, GOOGLE_CLIENT_ID, GOOGLE_SECRETO, MCP_URL, RUTA,
+                       WWW_AUTHENTICATE)
 
 
 def test_lista_exactamente_las_dos_herramientas(mcp):
@@ -33,7 +34,7 @@ def test_sin_bearer_es_401(mcp, docs_api, metodo, params):
     r, _ = mcp.pedir(metodo, params, bearer=None)
 
     assert r.status_code == 401
-    assert r.headers["www-authenticate"] == "Bearer"
+    assert r.headers["www-authenticate"] == WWW_AUTHENTICATE
     assert docs_api.pedidos == []
 
 
@@ -42,7 +43,7 @@ def test_bearer_que_la_sesion_rechaza_es_401(mcp, docs_api):
     r, _ = mcp.llamar("crear_subida", {"slug": "x"}, bearer="bearer-que-la-sesion-rechaza")
 
     assert r.status_code == 401
-    assert r.headers["www-authenticate"] == "Bearer"
+    assert r.headers["www-authenticate"] == WWW_AUTHENTICATE
     assert docs_api.pedidos == []
 
 
@@ -51,7 +52,7 @@ def test_otro_esquema_es_401(mcp, docs_api):
                      cabeceras={"Authorization": "Basic dXN1YXJpbzpjbGF2ZQ=="})
 
     assert r.status_code == 401
-    assert r.headers["www-authenticate"] == "Bearer"
+    assert r.headers["www-authenticate"] == WWW_AUTHENTICATE
     assert docs_api.pedidos == []
 
 

@@ -36,6 +36,9 @@ SUB = "110000000000000001"
 EMAIL = "usuario@mtechsol.com"
 REFRESH_GOOGLE = "1//refresh-token-de-google-de-pruebas"  # noqa: secreto -- de mentira
 KID = "clave-de-pruebas"
+# La cabecera del 401: dice dónde están los metadatos del recurso (RFC 9728).
+WWW_AUTHENTICATE = ('Bearer resource_metadata="%s/.well-known/oauth-protected-resource'
+                    '/documentos/mcp"' % ORIGEN)
 BEARER = "bearer-de-claude"
 ID_TOKEN = "id-token-de-google"  # noqa: secreto -- de mentira, lo entrega el doble de la sesión
 

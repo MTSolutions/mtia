@@ -2,7 +2,8 @@
 
 Cada pedido HTTP pasa por la sesión antes de llegar al protocolo MCP: sin un
 Bearer que `sesion.credencial` acepte, la respuesta es 401 y ninguna
-herramienta corre. El ID token que devuelve la sesión vale solo para ese pedido.
+herramienta corre. El 401 dice dónde están los metadatos con que Claude inicia
+sesión (`oauth`). El ID token que devuelve la sesión vale solo para ese pedido.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from modules.documentos import config, sesion
+from modules.documentos import config, oauth, sesion
 from modules.documentos.docsapi import DocsApi
 
 log = logging.getLogger(__name__)
@@ -60,14 +61,15 @@ def _id_token_del_pedido(ctx: Context) -> str:
 class _ConSesion:
     """Envoltura ASGI que pide la sesión en cada pedido HTTP."""
 
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp, url_metadatos: str):
         self.app = app
+        self.desafio = 'Bearer resource_metadata="%s"' % url_metadatos
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             id_token = await _id_token(Headers(scope=scope).get("authorization", ""))
             if id_token is None:
-                await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
+                await Response(status_code=401, headers={"WWW-Authenticate": self.desafio})(
                     scope, receive, send)
                 return
             scope[_ID_TOKEN] = id_token
@@ -96,17 +98,18 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
         _no_se_monta("DOCS_API_URL")
         return None
     try:
-        config.leer(os.environ)
+        ajustes = config.leer(os.environ)
     except config.FaltaVariable as falta:
         _no_se_monta(falta.nombre)
         return None
+    oauth.registrar(app, ajustes)
     servidor = crear_servidor(docs_api_url.rstrip("/"), transport)
     # El acceso lo controla la sesión, no el Host: un conector de claude.ai llega
     # con el nombre público del servidor, y el SDK sin configurar solo admite localhost.
     aplicacion = servidor.streamable_http_app(
         stateless_http=True, json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
-    app.mount("/documentos", _ConSesion(aplicacion))
+    app.mount("/documentos", _ConSesion(aplicacion, ajustes.url_metadatos_recurso))
     return servidor
 
 
