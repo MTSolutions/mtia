@@ -25,6 +25,7 @@ dependencies = [
     "reportlab>=4.0",  # test-only: synthesize PDFs in ingest tests
     # Documentos: servidor MCP del conector de claude.ai
     "mcp>=2.3,<3",
+    "cryptography>=42",  # Documentos: el sellado de los tokens del conector
 ]
 
 [project.scripts]
