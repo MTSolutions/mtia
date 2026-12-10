@@ -15,9 +15,9 @@ import json
 import re
 import threading
 import time
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
-from contextlib import asynccontextmanager
 
 import httpx
 import jwt

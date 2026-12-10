@@ -1,4 +1,5 @@
-"""La sesión real: del access token que entrega `/token` al ID token de Google que recibe docs-api."""
+"""La sesión real: del access token que entrega `/token` al ID token de Google
+que recibe docs-api."""
 import pytest
 
 from modules.documentos import sellos, sesion

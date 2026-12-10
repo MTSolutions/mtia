@@ -1,4 +1,5 @@
-"""La sesión del conector: del access token que Claude manda al MCP al ID token de Google del usuario.
+"""La sesión del conector: del access token que Claude manda al MCP al ID token
+de Google del usuario.
 
 `credencial` valida el access token propio y devuelve un ID token vigente del
 usuario: el que tiene guardado en memoria o uno fresco, que pide al proveedor de

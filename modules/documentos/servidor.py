@@ -20,9 +20,9 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from modules.documentos import config, oauth, sesion
+from modules.documentos.docsapi import DocsApi
 from modules.documentos.idp_google import Google
 from modules.documentos.sellos import Sellos
-from modules.documentos.docsapi import DocsApi
 
 log = logging.getLogger(__name__)
 

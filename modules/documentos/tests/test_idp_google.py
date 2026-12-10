@@ -7,7 +7,8 @@ import pytest
 
 from modules.documentos import config, idp_google
 
-from .conftest import EMAIL, EMISOR, GOOGLE_CLIENT_ID, GOOGLE_SECRETO, REFRESH_GOOGLE, SUB, clave_rsa
+from .conftest import (EMAIL, EMISOR, GOOGLE_CLIENT_ID, GOOGLE_SECRETO, REFRESH_GOOGLE, SUB,
+                       clave_rsa)
 
 
 @pytest.fixture
