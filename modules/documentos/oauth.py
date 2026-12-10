@@ -11,18 +11,24 @@ errores de `/authorize` con una redirección donde aquí van con un 400.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import html
+import secrets
+import threading
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from modules.documentos import sellos
 from modules.documentos.config import Config
-from modules.documentos.idp_google import Google
-from modules.documentos.sellos import PEDIDO, SelloInvalido, Sellos
+from modules.documentos.idp_google import Google, IdpNoResponde, IdpRechazo
 
 VIDA_PEDIDO = 600  # cubre el consentimiento y el paso por el proveedor de identidad
+VIDA_CODIGO = 60
 
 # Lo que `/authorize` guarda del pedido de Claude, sellado, mientras dura el login.
 _CAMPOS_DEL_PEDIDO = ("client_id", "redirect_uri", "code_challenge", "state", "resource")
@@ -43,24 +49,30 @@ _CONSENTIMIENTO = """<!doctype html>
 """
 
 
-def registrar(app: FastAPI, config: Config, sellos: Sellos, idp: Google) -> None:
+def registrar(app: FastAPI, config: Config, sellador: sellos.Sellos, idp: Google) -> None:
     """Agrega los endpoints a `app`. Va antes de montar `/documentos`, que atrapa
     todo pedido bajo esa ruta y le pide Bearer."""
-    servidor = _Servidor(config, sellos, idp)
+    servidor = _Servidor(config, sellador, idp)
     emisor = config.emisor
     for url, endpoint, metodos in [
             (config.url_metadatos_recurso, servidor.metadatos_recurso, ["GET"]),
             (config.url_metadatos_servidor, servidor.metadatos_servidor, ["GET"]),
             (emisor + "/authorize", servidor.pedir_consentimiento, ["GET"]),
-            (emisor + "/authorize", servidor.decidir, ["POST"])]:
+            (emisor + "/authorize", servidor.decidir, ["POST"]),
+            (idp.redirect_uri, servidor.volver_del_idp, ["GET"]),
+            (emisor + "/token", servidor.token, ["POST"])]:
         app.add_route(urlsplit(url).path, endpoint, methods=metodos)
 
 
 class _Servidor:
-    def __init__(self, config: Config, sellos: Sellos, idp: Google):
+    def __init__(self, config: Config, sellador: sellos.Sellos, idp: Google):
         self.config = config
-        self.sellos = sellos
+        self.sellos = sellador
         self.idp = idp
+        # Los códigos ya canjeados, de su identificador a su vencimiento. En memoria:
+        # alcanza con un solo proceso de mtia.
+        self._usados: dict[str, float] = {}
+        self._candado = threading.Lock()
 
     async def metadatos_recurso(self, _request: Request) -> JSONResponse:
         """RFC 9728."""
@@ -91,7 +103,7 @@ class _Servidor:
         error = self._validar(q)
         if error:
             return _error(400, *error)
-        pedido = self.sellos.sellar(PEDIDO, {k: q[k] for k in _CAMPOS_DEL_PEDIDO},
+        pedido = self.sellos.sellar(sellos.PEDIDO, {k: q[k] for k in _CAMPOS_DEL_PEDIDO},
                                     vida=VIDA_PEDIDO)
         pagina = _CONSENTIMIENTO.format(
             host=html.escape(urlsplit(q["redirect_uri"]).netloc),
@@ -124,12 +136,86 @@ class _Servidor:
         viaja al proveedor de identidad como `state`: su plazo cubre ese paso."""
         form = await request.form()
         try:
-            pedido = self.sellos.abrir(PEDIDO, form.get("pedido"))
-        except SelloInvalido:
+            pedido = self.sellos.abrir(sellos.PEDIDO, form.get("pedido"))
+        except sellos.SelloInvalido:
             return _error(400, "invalid_request", "el pedido no es válido o venció")
         if form.get("decision") == "aceptar":
             return RedirectResponse(self.idp.url_de_login(form["pedido"]), status_code=302)
         return _a_claude(pedido, error="access_denied")
+
+    def volver_del_idp(self, request: Request) -> Response:
+        """El callback del proveedor de identidad. Síncrono: Starlette lo corre en
+        un hilo, y el canje llama al proveedor."""
+        q = request.query_params
+        try:
+            pedido = self.sellos.abrir(sellos.PEDIDO, q.get("state"))
+        except sellos.SelloInvalido:
+            return _error(400, "invalid_request", "el state no es válido o venció")
+        if q.get("error") or not q.get("code"):
+            return _a_claude(pedido, error="access_denied")
+        try:
+            identidad = self.idp.canjear(q["code"])
+        except (IdpRechazo, IdpNoResponde):
+            return _a_claude(pedido, error="access_denied")
+        usuario = {"sub": identidad.sub, "email": identidad.email,
+                   "refresh_token": identidad.refresh_token}
+        codigo = self.sellos.sellar(sellos.CODIGO, {
+            "id": secrets.token_urlsafe(16), "pedido": pedido, "usuario": usuario},
+            vida=VIDA_CODIGO)
+        return _a_claude(pedido, code=codigo)
+
+    async def token(self, request: Request) -> Response:
+        """`POST /token`. Claude es un cliente público: sin secreto; PKCE protege el canje."""
+        form = await request.form()
+        if form.get("client_id") != self.config.claude_client_id:
+            return _error(401, "invalid_client", "client_id desconocido")
+        if form.get("grant_type") == "authorization_code":
+            return self._canjear_codigo(form)
+        return _error(400, "unsupported_grant_type", "grant_type no soportado")
+
+    def _canjear_codigo(self, form) -> Response:
+        try:
+            codigo = self.sellos.abrir(sellos.CODIGO, form.get("code"))
+        except sellos.SelloInvalido:
+            return _error(400, "invalid_grant", "el código no es válido o venció")
+        if not self._usar(codigo["id"]):
+            return _error(400, "invalid_grant", "el código ya se usó")
+        pedido = codigo["pedido"]
+        if (form.get("redirect_uri") != pedido["redirect_uri"]
+                or form.get("client_id") != pedido["client_id"]
+                or not _pkce_s256(form.get("code_verifier"), pedido["code_challenge"])):
+            return _error(400, "invalid_grant", "el código no corresponde a este pedido")
+        if form.get("resource") != pedido["resource"]:
+            return _error(400, "invalid_target", "resource no es este servidor MCP")
+        usuario = codigo["usuario"]
+        return self._tokens(usuario, self.sellos.sellar(sellos.REFRESH, usuario))
+
+    def _usar(self, ident: str) -> bool:
+        """Marca el código como usado. False si ya lo estaba."""
+        with self._candado:
+            ahora = sellos.ahora()
+            for vencido in [k for k, vence in self._usados.items() if vence <= ahora]:
+                del self._usados[vencido]
+            if ident in self._usados:
+                return False
+            self._usados[ident] = ahora + VIDA_CODIGO
+            return True
+
+    def _tokens(self, usuario: dict, refresh_token: str) -> JSONResponse:
+        access_token = self.sellos.emitir_access(
+            self.config.emisor, self.config.mcp_url, sub=usuario["sub"],
+            email=usuario["email"], idp=self.idp.nombre, refresh_idp=usuario["refresh_token"])
+        return JSONResponse({"access_token": access_token, "token_type": "Bearer",
+                             "expires_in": sellos.VIDA_ACCESS, "refresh_token": refresh_token},
+                            headers={"Cache-Control": "no-store"})
+
+
+def _pkce_s256(verificador: str | None, desafio: str) -> bool:
+    if not verificador:
+        return False
+    digest = hashlib.sha256(verificador.encode()).digest()
+    calculado = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return hmac.compare_digest(calculado, desafio)
 
 
 def _a_claude(pedido: dict, **params) -> RedirectResponse:

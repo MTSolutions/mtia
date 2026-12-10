@@ -250,6 +250,32 @@ class Claude:
         campos = dict(self.campos_ocultos(consentimiento), decision=decision, **cambios)
         return self.http.post(EMISOR + "/authorize", data=campos)
 
+    def volver_de_google(self, a_google, **params):
+        """El usuario vuelve de Google al callback con un código, o con lo que diga `params`."""
+        return self.http.get(EMISOR + "/google/callback", params=dict(
+            {"code": "4/codigo-de-google", "state": query(a_google)["state"]}, **params))
+
+    def hasta_el_codigo(self):
+        """`/authorize`, el consentimiento y Google: la redirección a Claude con el código."""
+        return self.volver_de_google(self.decidir(self.autorizar()))
+
+    def canjear(self, a_claude, **cambios):
+        """`/token` con el código de la redirección a Claude. Un cambio en None quita el campo."""
+        return self.token(**dict({
+            "grant_type": "authorization_code", "code": query(a_claude).get("code"),
+            "redirect_uri": CLAUDE_REDIRECT, "code_verifier": self.verificador,
+            "client_id": CLAUDE_CLIENT_ID, "resource": MCP_URL}, **cambios))
+
+    def token(self, **form):
+        return self.http.post(EMISOR + "/token",
+                              data={k: v for k, v in form.items() if v is not None})
+
+    def iniciar_sesion(self):
+        """El login completo. Devuelve la respuesta de `/token`."""
+        r = self.canjear(self.hasta_el_codigo())
+        assert r.status_code == 200, r.text
+        return r.json()
+
 
 class Reloj:
     """Reemplaza `sellos.ahora`: la hora real del comienzo del test, más lo que se avanzó.
