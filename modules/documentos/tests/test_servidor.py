@@ -5,9 +5,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modules.documentos import montar
+from modules.documentos import config, montar
 
-from .conftest import RUTA
+from .conftest import CLAVE_SELLADO, GOOGLE_CLIENT_ID, GOOGLE_SECRETO, MCP_URL, RUTA
 
 
 def test_lista_exactamente_las_dos_herramientas(mcp):
@@ -64,14 +64,44 @@ def test_responde_con_un_host_publico(mcp):
     assert "result" in m
 
 
-def test_sin_docs_api_url_no_se_monta_y_lo_dice(monkeypatch, caplog):
-    monkeypatch.delenv("DOCS_API_URL", raising=False)
+@pytest.mark.parametrize("valor", [None, ""])
+@pytest.mark.parametrize("variable", [
+    "DOCS_API_URL", "DOCUMENTOS_MCP_URL", "DOCS_GOOGLE_CLIENT_ID", "DOCS_GOOGLE_CLIENT_SECRET",
+    "DOCUMENTOS_CLAVE_SELLADO"])
+def test_sin_una_variable_obligatoria_no_se_monta_y_la_nombra(entorno, monkeypatch, caplog,
+                                                               variable, valor):
+    if valor is None:
+        monkeypatch.delenv(variable)
+    else:
+        monkeypatch.setenv(variable, valor)
     app = FastAPI()
 
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.DEBUG):
         assert montar(app) is None
 
-    assert any(r.levelno == logging.ERROR and "DOCS_API_URL" in r.getMessage()
+    assert any(r.levelno == logging.ERROR and variable in r.getMessage()
                for r in caplog.records)
+    for secreto in (GOOGLE_SECRETO, CLAVE_SELLADO):
+        assert secreto not in caplog.text
     with TestClient(app) as http:
         assert http.post(RUTA, json={}).status_code == 404
+
+
+def test_sin_las_variables_de_google_valen_sus_endpoints():
+    obligatorias = {"DOCUMENTOS_MCP_URL": MCP_URL, "DOCS_GOOGLE_CLIENT_ID": GOOGLE_CLIENT_ID,
+                    "DOCS_GOOGLE_CLIENT_SECRET": GOOGLE_SECRETO,
+                    "DOCUMENTOS_CLAVE_SELLADO": CLAVE_SELLADO}
+
+    por_omision = config.leer(obligatorias)
+    definidos = config.leer(dict(obligatorias,
+                                 DOCUMENTOS_GOOGLE_AUTH_URL="http://google.test/auth",
+                                 DOCUMENTOS_GOOGLE_TOKEN_URL="http://google.test/token",
+                                 DOCUMENTOS_GOOGLE_JWKS_URL="http://google.test/certs"))
+
+    assert (por_omision.google_auth_url, por_omision.google_token_url,
+            por_omision.google_jwks_url) == (
+        "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token",
+        "https://www.googleapis.com/oauth2/v3/certs")
+    assert (definidos.google_auth_url, definidos.google_token_url,
+            definidos.google_jwks_url) == (
+        "http://google.test/auth", "http://google.test/token", "http://google.test/certs")

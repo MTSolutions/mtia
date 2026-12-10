@@ -18,7 +18,7 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from modules.documentos import sesion
+from modules.documentos import config, sesion
 from modules.documentos.docsapi import DocsApi
 
 log = logging.getLogger(__name__)
@@ -89,12 +89,16 @@ async def _id_token(autorizacion: str) -> str | None:
 def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
            ) -> MCPServer | None:
     """Monta el servidor en `/documentos` y lo devuelve: quien monta abre
-    `servidor.session_manager.run()` en su `lifespan`. Sin `DOCS_API_URL` no
-    monta nada y devuelve None."""
+    `servidor.session_manager.run()` en su `lifespan`. Sin una variable
+    obligatoria no monta nada y devuelve None."""
     docs_api_url = os.environ.get("DOCS_API_URL")
     if not docs_api_url:
-        log.error("DOCS_API_URL no está definido en el entorno del contenedor mtia: "
-                  "el módulo Documentos (/documentos/mcp) no se monta")
+        _no_se_monta("DOCS_API_URL")
+        return None
+    try:
+        config.leer(os.environ)
+    except config.FaltaVariable as falta:
+        _no_se_monta(falta.nombre)
         return None
     servidor = crear_servidor(docs_api_url.rstrip("/"), transport)
     # El acceso lo controla la sesión, no el Host: un conector de claude.ai llega
@@ -104,3 +108,8 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     app.mount("/documentos", _ConSesion(aplicacion))
     return servidor
+
+
+def _no_se_monta(variable: str) -> None:
+    log.error("%s no está definido en el entorno del contenedor mtia: "
+              "el módulo Documentos (/documentos/mcp) no se monta", variable)

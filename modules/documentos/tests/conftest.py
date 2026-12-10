@@ -16,8 +16,13 @@ from fastapi.testclient import TestClient
 
 from modules.documentos import montar, sesion
 
+ORIGEN = "https://conector.verificacion.test"
 RUTA = "/documentos/mcp"
+MCP_URL = ORIGEN + RUTA
 DOCS_API_URL = "http://docs-api.test"
+GOOGLE_CLIENT_ID = "cliente-de-pruebas.apps.googleusercontent.com"
+GOOGLE_SECRETO = "secreto-de-google-de-pruebas"  # noqa: secreto -- de mentira
+CLAVE_SELLADO = "clave-de-sellado-de-pruebas"  # noqa: secreto -- de mentira
 BEARER = "bearer-de-claude"
 ID_TOKEN = "id-token-de-google"  # noqa: secreto -- de mentira, lo entrega el doble de la sesión
 
@@ -118,9 +123,18 @@ def docs_api():
 
 
 @pytest.fixture
-def app(monkeypatch, docs_api):
+def entorno(monkeypatch):
+    """Las variables obligatorias del módulo."""
+    for nombre, valor in {"DOCS_API_URL": DOCS_API_URL, "DOCUMENTOS_MCP_URL": MCP_URL,
+                          "DOCS_GOOGLE_CLIENT_ID": GOOGLE_CLIENT_ID,
+                          "DOCS_GOOGLE_CLIENT_SECRET": GOOGLE_SECRETO,
+                          "DOCUMENTOS_CLAVE_SELLADO": CLAVE_SELLADO}.items():
+        monkeypatch.setenv(nombre, valor)
+
+
+@pytest.fixture
+def app(entorno, monkeypatch, docs_api):
     """Una app nueva por test: `session_manager.run()` se abre una sola vez por servidor."""
-    monkeypatch.setenv("DOCS_API_URL", DOCS_API_URL)
     monkeypatch.setattr(sesion, "credencial", _credencial)
     servidor = None
 
@@ -136,5 +150,5 @@ def app(monkeypatch, docs_api):
 
 @pytest.fixture
 def mcp(app):
-    with TestClient(app, base_url="https://conector.verificacion.test") as http:
+    with TestClient(app, base_url=ORIGEN) as http:
         yield ClienteMcp(http)
