@@ -7,6 +7,7 @@ bordes: la sesión (`sesion.credencial`) y docs-api (`httpx.MockTransport`).
 from __future__ import annotations
 
 import json
+import time
 from contextlib import asynccontextmanager
 
 import httpx
@@ -14,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modules.documentos import montar, sesion
+from modules.documentos import montar, sellos, sesion
 
 ORIGEN = "https://conector.verificacion.test"
 RUTA = "/documentos/mcp"
@@ -115,6 +116,27 @@ def _credencial(bearer):
     if bearer != BEARER:
         raise sesion.SesionInvalida("Bearer desconocido para el test")
     return ID_TOKEN
+
+
+class Reloj:
+    """Reemplaza `sellos.ahora`: la hora real del comienzo del test, más lo que se avanzó.
+    Parte en un segundo entero, para que un vencimiento caiga justo en `avanzar`."""
+
+    def __init__(self):
+        self.hora = float(int(time.time()))
+
+    def __call__(self):
+        return self.hora
+
+    def avanzar(self, segundos):
+        self.hora += segundos
+
+
+@pytest.fixture
+def reloj(monkeypatch):
+    reloj = Reloj()
+    monkeypatch.setattr(sellos, "ahora", reloj)
+    return reloj
 
 
 @pytest.fixture
