@@ -417,19 +417,68 @@ usuario.
 `POST /documentos/mcp`: transporte streamable HTTP, sin sesiones MCP y con
 respuestas JSON. Todo pedido, también `initialize` y `tools/list`, pasa antes
 por la sesión del conector (`modules/documentos/sesion.py`), que cambia el
-Bearer que manda Claude por el ID token de Google del usuario. Sin Bearer, con
-otro esquema o con un Bearer que la sesión rechaza, la respuesta es `401` con
-`WWW-Authenticate: Bearer`. A docs-api solo va el ID token, nunca el Bearer de
-Claude.
+access token que manda Claude por el ID token de Google del usuario. Sin Bearer,
+con otro esquema o con un access token que no vale, la respuesta es `401` con
+`WWW-Authenticate: Bearer resource_metadata="…"`: la URL de los metadatos con
+que Claude inicia sesión. A docs-api solo va el ID token, nunca el token de Claude.
 
-**El inicio de sesión del conector llega en la issue siguiente del proyecto.**
-Hasta entonces la sesión rechaza todo Bearer: todo pedido recibe `401`.
+### Inicio de sesión
+
+El servidor MCP es su propio authorization server OAuth 2.1 (`oauth.py`) y
+delega el login en Google (`idp_google.py`), con el cliente de Google de
+mttools: así el ID token tiene la audiencia que docs-api ya acepta. Con
+`DOCUMENTOS_MCP_URL` = U y B = U sin su último segmento (`…/documentos`):
+
+| Qué | URL pública |
+|---|---|
+| Metadatos del recurso (RFC 9728) | origen de U + `/.well-known/oauth-protected-resource` + ruta de U |
+| Metadatos del authorization server (RFC 8414) | origen de B + `/.well-known/oauth-authorization-server` + ruta de B |
+| Autorización, con la pantalla de consentimiento | B + `/authorize` |
+| Token (`authorization_code` con PKCE S256, y `refresh_token`) | B + `/token` |
+| Callback de Google | B + `/google/callback` |
+
+Con U = `https://mtia.ejemplo.cl/documentos/mcp`, los metadatos quedan en
+`https://mtia.ejemplo.cl/.well-known/oauth-protected-resource/documentos/mcp` y
+`https://mtia.ejemplo.cl/.well-known/oauth-authorization-server/documentos`. Si
+mtia se publica detrás de un proxy, esas dos rutas tienen que llegar sin reescribir.
+
+**En el panel de claude.ai** se escribe solo la URL del servidor MCP (U). Claude
+se identifica con su documento de metadatos de cliente (CIMD): no hay client id
+ni client secret que copiar.
+
+**En el cliente de Google de mttools de cada entorno**, B + `/google/callback`
+tiene que estar entre los URI de redirección autorizados. Sin eso Google
+rechaza el login.
+
+**Los tokens.** El access token vive una hora; Claude lo renueva con el refresh
+token sin pasar por Google de nuevo. No hay almacén de sesiones: el refresh
+token de Google viaja cifrado dentro de los tokens que recibe Claude, y en
+memoria quedan solo los códigos ya usados y el ID token vigente de cada usuario.
+Basta un solo proceso de mtia (`uvicorn api:app`, sin `--workers`).
+
+**Cuando Google revoca el acceso** (el usuario quita la aplicación de su cuenta
+de Google, o la cuenta se suspende), la renovación siguiente falla: la llamada a
+la herramienta responde `401` y Claude pide el login de nuevo. Puede tardar
+hasta una hora, lo que dura un ID token ya guardado. Si Google no responde,
+`/token` responde `503` y la sesión sigue sirviendo cuando Google vuelve.
 
 ### Variables de entorno
 
+Las cinco primeras son obligatorias. Sin una de ellas, o con una vacía, el
+módulo no se monta: `/documentos/mcp` y los endpoints del inicio de sesión
+responden `404` y el log trae un error que nombra la variable; el resto de mtia
+arranca igual.
+
 | Var | Uso |
 |---|---|
-| `DOCS_API_URL` | URL base de docs-api, sin barra final (`http://docs-api:8210` en un workspace). Sin ella el módulo no se monta: `/documentos/mcp` responde `404` y el log trae un error que la nombra; el resto de mtia arranca igual |
+| `DOCS_API_URL` | URL base de docs-api, sin barra final (`http://docs-api:8210` en un workspace) |
+| `DOCUMENTOS_MCP_URL` | U, la URL pública del servidor MCP, sin barra final; termina en `/documentos/mcp` |
+| `DOCS_GOOGLE_CLIENT_ID` | El client id de Google de mttools, el mismo que usa docs-api |
+| `DOCS_GOOGLE_CLIENT_SECRET` | El client secret de ese cliente de Google |
+| `DOCUMENTOS_CLAVE_SELLADO` | La clave del servidor: de ella salen la de cifrado y la de firma de los tokens. Cambiarla cierra todas las sesiones. Se genera con `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `DOCUMENTOS_CLAUDE_CLIENT_ID` | El único `client_id` que se acepta. Por omisión, `https://claude.ai/oauth/mcp-oauth-client-metadata` |
+| `DOCUMENTOS_CLAUDE_REDIRECT_URI` | El único `redirect_uri` que se acepta. Por omisión, `https://claude.ai/api/mcp/auth_callback` |
+| `DOCUMENTOS_GOOGLE_AUTH_URL`, `DOCUMENTOS_GOOGLE_TOKEN_URL`, `DOCUMENTOS_GOOGLE_JWKS_URL` | Los endpoints de Google: autorización, token y claves. Por omisión, los de Google. Existen para conectar un doble en las pruebas; en un servidor no se definen |
 
 ### Herramientas
 
@@ -449,5 +498,7 @@ es un error que dice que el portal rechazó el pedido o no respondió; con un
 docker compose exec -T -w /app mtia python -m pytest -q modules/documentos/tests/
 ```
 
-Los tests hablan MCP por HTTP con `/documentos/mcp` y reemplazan la sesión
-(`sesion.credencial`) y docs-api (`httpx.MockTransport`): sin red.
+Los tests hablan HTTP con la app, como Claude, y reemplazan docs-api
+(`httpx.MockTransport`), Google (un servidor en `127.0.0.1` conectado por las
+tres `DOCUMENTOS_GOOGLE_*_URL`) y el reloj (`sellos.ahora`): sin red. Los de las
+herramientas reemplazan además la sesión (`sesion.credencial`).
