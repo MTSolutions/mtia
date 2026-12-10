@@ -126,7 +126,6 @@ def test_la_renovacion_entrega_un_access_token_que_sirve(claude_real, mcp_real, 
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-store"
     nuevos = r.json()
-    assert nuevos["refresh_token"] == tokens["refresh_token"]
     assert nuevos["access_token"] != tokens["access_token"]
     assert [p["refresh_token"] for p in google.renovaciones()[antes:]] == [REFRESH_GOOGLE]
     r, resultado, autorizacion = crear_subida(mcp_real, docs_api, nuevos["access_token"])
@@ -186,3 +185,60 @@ def test_renovar_para_otro_resource_es_invalid_target(claude):
     assert _error(claude.renovar(refresh_token, resource="https://otro.recurso.test/mcp")) == (
         "invalid_target")
     assert claude.renovar(refresh_token, resource=None).status_code == 200
+
+
+def test_renovar_entrega_un_refresh_token_nuevo_que_renueva(claude):
+    inicial = claude.iniciar_sesion()["refresh_token"]
+
+    r = claude.renovar(inicial)
+
+    assert r.status_code == 200, r.text
+    nuevo = r.json()["refresh_token"]
+    assert nuevo != inicial
+    assert claude.renovar(nuevo).status_code == 200
+
+
+TREINTA_DIAS = 30 * 24 * 3600
+
+
+@pytest.mark.parametrize("de", ["login", "renovación"])
+def test_refresh_token_de_30_dias_es_invalid_grant(claude, reloj, de):
+    refresh_token = claude.iniciar_sesion()["refresh_token"]
+    if de == "renovación":
+        refresh_token = claude.renovar(refresh_token).json()["refresh_token"]
+
+    reloj.avanzar(TREINTA_DIAS - 60)
+    control = claude.renovar(refresh_token)
+    assert control.status_code == 200, control.text
+    reloj.avanzar(60)
+
+    assert _error(claude.renovar(refresh_token)) == "invalid_grant"
+    assert claude.renovar(control.json()["refresh_token"]).status_code == 200
+
+
+@pytest.mark.parametrize("cambio, codigo, error", [
+    ({"code_verifier": "otro-verificador-" + "x" * 40}, 400, "invalid_grant"),
+    ({"redirect_uri": "https://atacante.invalid/cb"}, 400, "invalid_grant"),
+    ({"client_id": "https://otro.cliente.test/cimd"}, 401, "invalid_client")])
+def test_un_canje_fallido_no_gasta_el_codigo(claude, cambio, codigo, error):
+    a_claude = claude.hasta_el_codigo()
+
+    assert _error(claude.canjear(a_claude, **cambio), codigo) == error
+    assert claude.canjear(a_claude).status_code == 200
+
+
+@pytest.mark.parametrize("campo", ["code", "refresh_token", "code_verifier"])
+def test_un_archivo_en_un_campo_es_400(claude, campo):
+    if campo == "refresh_token":
+        form = {"grant_type": "refresh_token", "client_id": CLAUDE_CLIENT_ID,
+                "refresh_token": claude.iniciar_sesion()["refresh_token"]}
+    else:
+        form = {"grant_type": "authorization_code", "code": query(claude.hasta_el_codigo())["code"],
+                "redirect_uri": CLAUDE_REDIRECT, "code_verifier": claude.verificador,
+                "client_id": CLAUDE_CLIENT_ID, "resource": MCP_URL}
+    valor = form.pop(campo)
+
+    r = claude.http.post(EMISOR + "/token", data=form,
+                         files={campo: ("campo.txt", valor.encode(), "text/plain")})
+
+    assert _error(r) == "invalid_grant"

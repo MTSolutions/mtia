@@ -97,12 +97,12 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
     obligatoria no monta nada y devuelve None."""
     docs_api_url = os.environ.get("DOCS_API_URL")
     if not docs_api_url:
-        _no_se_monta("DOCS_API_URL")
+        _no_se_monta("DOCS_API_URL", config.FaltaVariable.motivo)
         return None
     try:
         ajustes = config.leer(os.environ)
     except config.FaltaVariable as falta:
-        _no_se_monta(falta.nombre)
+        _no_se_monta(falta.nombre, falta.motivo)
         return None
     sellador, idp = Sellos(ajustes.clave_sellado), Google(ajustes)
     sesion.configurar(ajustes, sellador, idp)
@@ -117,6 +117,5 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
     return servidor
 
 
-def _no_se_monta(variable: str) -> None:
-    log.error("%s no está definido en el entorno del contenedor mtia: "
-              "el módulo Documentos (/documentos/mcp) no se monta", variable)
+def _no_se_monta(variable: str, motivo: str) -> None:
+    log.error("%s %s: el módulo Documentos (/documentos/mcp) no se monta", variable, motivo)

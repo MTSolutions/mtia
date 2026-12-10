@@ -88,6 +88,23 @@ def test_sin_una_variable_obligatoria_no_se_monta_y_la_nombra(entorno, monkeypat
         assert http.post(RUTA, json={}).status_code == 404
 
 
+def test_una_clave_de_sellado_corta_no_monta_el_modulo(entorno, monkeypatch, caplog):
+    corta = "ñ" * 15 + "x"  # 16 caracteres, 31 bytes en UTF-8
+    monkeypatch.setenv("DOCUMENTOS_CLAVE_SELLADO", corta)
+    app = FastAPI()
+
+    with caplog.at_level(logging.DEBUG):
+        assert montar(app) is None
+
+    [error] = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert "DOCUMENTOS_CLAVE_SELLADO" in error and "32 bytes" in error
+    assert corta not in caplog.text
+    with TestClient(app) as http:
+        assert http.post(RUTA, json={}).status_code == 404
+    monkeypatch.setenv("DOCUMENTOS_CLAVE_SELLADO", corta + "x")
+    assert montar(FastAPI()) is not None
+
+
 def test_sin_las_variables_de_google_valen_sus_endpoints():
     obligatorias = {"DOCUMENTOS_MCP_URL": MCP_URL, "DOCS_GOOGLE_CLIENT_ID": GOOGLE_CLIENT_ID,
                     "DOCS_GOOGLE_CLIENT_SECRET": GOOGLE_SECRETO,

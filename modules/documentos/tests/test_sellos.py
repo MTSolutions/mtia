@@ -1,7 +1,14 @@
 """Los sellos y el access token, por la interfaz de `sellos`, sin HTTP."""
 import base64
+import io
+import json
 
+import jwt
 import pytest
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from starlette.datastructures import UploadFile
 
 from modules.documentos import sellos
 
@@ -92,3 +99,24 @@ def test_access_token_vencido_o_de_otra_audiencia_no_se_lee(s, reloj):
     reloj.avanzar(1)
     with pytest.raises(sellos.SelloInvalido):
         s.leer_access(token, EMISOR, MCP_URL)
+
+
+def _hkdf(info):
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=info.encode()).derive(CLAVE_SELLADO.encode())
+
+
+def test_las_claves_se_derivan_con_hkdf(s):
+    fernet = Fernet(base64.urlsafe_b64encode(_hkdf("documentos/sellado")))
+    contenido = json.loads(fernet.decrypt(s.sellar(sellos.CODIGO, {"a": 1}).encode()))
+    datos = jwt.decode(_access(s), _hkdf("documentos/firma"), algorithms=["HS256"],
+                       audience=MCP_URL, options={"verify_exp": False, "verify_iat": False})
+
+    assert contenido["datos"] == {"a": 1}
+    assert datos["sub"] == SUB
+
+
+@pytest.mark.parametrize("sello", [None, b"bytes", UploadFile(io.BytesIO(b"x"), filename="x")])
+def test_un_sello_que_no_es_texto_no_abre(s, sello):
+    with pytest.raises(sellos.SelloInvalido):
+        s.abrir(sellos.CODIGO, sello)

@@ -451,10 +451,14 @@ tiene que estar entre los URI de redirección autorizados. Sin eso Google
 rechaza el login.
 
 **Los tokens.** El access token vive una hora; Claude lo renueva con el refresh
-token sin pasar por Google de nuevo. No hay almacén de sesiones: el refresh
-token de Google viaja cifrado dentro de los tokens que recibe Claude, y en
-memoria quedan solo los códigos ya usados y el ID token vigente de cada usuario.
-Basta un solo proceso de mtia (`uvicorn api:app`, sin `--workers`).
+token sin pasar por Google de nuevo. Cada renovación entrega un refresh token
+nuevo, y cada refresh token vence a los 30 días de emitido: **la sesión vence
+después de 30 días sin usar el conector**, y entonces Claude pide el login de
+nuevo. No hay almacén de sesiones: el refresh token de Google viaja cifrado
+dentro de los tokens que recibe Claude, y en memoria quedan solo los códigos
+ya usados y el ID token vigente de cada usuario. Por eso un refresh token ya
+rotado sigue valiendo hasta su plazo. Basta un solo proceso de mtia
+(`uvicorn api:app`, sin `--workers`).
 
 **Cuando Google revoca el acceso** (el usuario quita la aplicación de su cuenta
 de Google, o la cuenta se suspende), la renovación siguiente falla: la llamada a
@@ -475,7 +479,7 @@ arranca igual.
 | `DOCUMENTOS_MCP_URL` | U, la URL pública del servidor MCP, sin barra final; termina en `/documentos/mcp` |
 | `DOCS_GOOGLE_CLIENT_ID` | El client id de Google de mttools, el mismo que usa docs-api |
 | `DOCS_GOOGLE_CLIENT_SECRET` | El client secret de ese cliente de Google |
-| `DOCUMENTOS_CLAVE_SELLADO` | La clave del servidor: de ella salen la de cifrado y la de firma de los tokens. Cambiarla cierra todas las sesiones. Se genera con `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `DOCUMENTOS_CLAVE_SELLADO` | La clave del servidor, de 32 bytes o más (más corta, el módulo no se monta): de ella salen, con HKDF-SHA256, la de cifrado y la de firma de los tokens. Cambiarla cierra todas las sesiones. Se genera con `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `DOCUMENTOS_CLAUDE_CLIENT_ID` | El único `client_id` que se acepta. Por omisión, `https://claude.ai/oauth/mcp-oauth-client-metadata` |
 | `DOCUMENTOS_CLAUDE_REDIRECT_URI` | El único `redirect_uri` que se acepta. Por omisión, `https://claude.ai/api/mcp/auth_callback` |
 | `DOCUMENTOS_GOOGLE_AUTH_URL`, `DOCUMENTOS_GOOGLE_TOKEN_URL`, `DOCUMENTOS_GOOGLE_JWKS_URL` | Los endpoints de Google: autorización, token y claves. Por omisión, los de Google. Existen para conectar un doble en las pruebas; en un servidor no se definen |

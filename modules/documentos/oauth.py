@@ -30,6 +30,7 @@ from modules.documentos.idp_google import Google, IdpNoResponde, IdpRechazo
 
 VIDA_PEDIDO = 600  # cubre el consentimiento y el paso por el proveedor de identidad
 VIDA_CODIGO = 60
+VIDA_REFRESH = 30 * 24 * 3600  # cada renovación entrega uno nuevo con su propio plazo
 
 # Lo que `/authorize` guarda del pedido de Claude, sellado, mientras dura el login.
 _CAMPOS_DEL_PEDIDO = ("client_id", "redirect_uri", "code_challenge", "state", "resource")
@@ -168,11 +169,11 @@ class _Servidor:
     async def token(self, request: Request) -> Response:
         """`POST /token`. Claude es un cliente público: sin secreto; PKCE protege el canje."""
         form = await request.form()
-        if form.get("client_id") != self.config.claude_client_id:
+        if _texto(form, "client_id") != self.config.claude_client_id:
             return _error(401, "invalid_client", "client_id desconocido")
-        if form.get("grant_type") == "authorization_code":
+        if _texto(form, "grant_type") == "authorization_code":
             return self._canjear_codigo(form)
-        if form.get("grant_type") == "refresh_token":
+        if _texto(form, "grant_type") == "refresh_token":
             return await self._renovar(form)
         return _error(400, "unsupported_grant_type", "grant_type no soportado")
 
@@ -181,25 +182,28 @@ class _Servidor:
             codigo = self.sellos.abrir(sellos.CODIGO, form.get("code"))
         except sellos.SelloInvalido:
             return _error(400, "invalid_grant", "el código no es válido o venció")
+        pedido = codigo["pedido"]
+        if (_texto(form, "redirect_uri") != pedido["redirect_uri"]
+                or _texto(form, "client_id") != pedido["client_id"]
+                or not _pkce_s256(_texto(form, "code_verifier"), pedido["code_challenge"])):
+            return _error(400, "invalid_grant", "el código no corresponde a este pedido")
+        if _texto(form, "resource") != pedido["resource"]:
+            return _error(400, "invalid_target", "resource no es este servidor MCP")
+        # Recién ahora: un canje que falla no gasta el código, así quien lo intercepte
+        # sin el `code_verifier` no puede quemárselo a Claude.
         if not self._usar(codigo["id"]):
             return _error(400, "invalid_grant", "el código ya se usó")
-        pedido = codigo["pedido"]
-        if (form.get("redirect_uri") != pedido["redirect_uri"]
-                or form.get("client_id") != pedido["client_id"]
-                or not _pkce_s256(form.get("code_verifier"), pedido["code_challenge"])):
-            return _error(400, "invalid_grant", "el código no corresponde a este pedido")
-        if form.get("resource") != pedido["resource"]:
-            return _error(400, "invalid_target", "resource no es este servidor MCP")
-        usuario = codigo["usuario"]
-        return self._tokens(usuario, self.sellos.sellar(sellos.REFRESH, usuario))
+        return self._tokens(codigo["usuario"])
 
     async def _renovar(self, form) -> Response:
-        """Sin rotación: sin almacén, el servidor no podría invalidar el anterior."""
+        """Entrega un refresh token nuevo, con su propio plazo. El anterior vale hasta
+        el suyo: sin almacén, el servidor no puede invalidarlo ni detectar que se
+        reutiliza. Una revocación en Google corta los dos en la renovación siguiente."""
         try:
             usuario = self.sellos.abrir(sellos.REFRESH, form.get("refresh_token"))
         except sellos.SelloInvalido:
-            return _error(400, "invalid_grant", "el refresh token no es válido")
-        if "resource" in form and form["resource"] != self.config.mcp_url:
+            return _error(400, "invalid_grant", "el refresh token no es válido o venció")
+        if "resource" in form and _texto(form, "resource") != self.config.mcp_url:
             return _error(400, "invalid_target", "resource no es este servidor MCP")
         try:
             # Fuera del event loop: la renovación llama al proveedor.
@@ -210,7 +214,7 @@ class _Servidor:
         except IdpNoResponde:
             return _error(503, "temporarily_unavailable",
                           "el proveedor de identidad no respondió")
-        return self._tokens(dict(usuario, email=identidad.email), form["refresh_token"])
+        return self._tokens(dict(usuario, email=identidad.email))
 
     def _usar(self, ident: str) -> bool:
         """Marca el código como usado. False si ya lo estaba."""
@@ -223,13 +227,21 @@ class _Servidor:
             self._usados[ident] = ahora + VIDA_CODIGO
             return True
 
-    def _tokens(self, usuario: dict, refresh_token: str) -> JSONResponse:
+    def _tokens(self, usuario: dict) -> JSONResponse:
+        """El access token y un refresh token nuevo, sellado con `VIDA_REFRESH`."""
+        refresh_token = self.sellos.sellar(sellos.REFRESH, usuario, vida=VIDA_REFRESH)
         access_token = self.sellos.emitir_access(
             self.config.emisor, self.config.mcp_url, sub=usuario["sub"],
             email=usuario["email"], idp=self.idp.nombre, refresh_idp=usuario["refresh_token"])
         return JSONResponse({"access_token": access_token, "token_type": "Bearer",
                              "expires_in": sellos.VIDA_ACCESS, "refresh_token": refresh_token},
                             headers={"Cache-Control": "no-store"})
+
+
+def _texto(form, nombre: str) -> str | None:
+    """El campo del formulario, o None si falta o llegó como archivo (multipart)."""
+    valor = form.get(nombre)
+    return valor if isinstance(valor, str) else None
 
 
 def _pkce_s256(verificador: str | None, desafio: str) -> bool:

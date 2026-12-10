@@ -23,12 +23,23 @@ POR_OMISION = {
 }
 
 
+LARGO_MINIMO_CLAVE = 32  # bytes, en UTF-8
+
+
 class FaltaVariable(Exception):
     """Una variable obligatoria falta o está vacía. Lleva su nombre, no su valor."""
+
+    motivo = "no está definido en el entorno del contenedor mtia"
 
     def __init__(self, nombre: str):
         super().__init__(nombre)
         self.nombre = nombre
+
+
+class ClaveCorta(FaltaVariable):
+    """La clave de sellado mide menos de `LARGO_MINIMO_CLAVE` bytes: cuenta como ausente."""
+
+    motivo = "mide menos de %d bytes" % LARGO_MINIMO_CLAVE
 
 
 @dataclass(frozen=True)
@@ -65,10 +76,13 @@ def _bien_conocida(url: str, nombre: str) -> str:
 
 
 def leer(entorno: Mapping[str, str]) -> Config:
-    """Lanza `FaltaVariable` con la primera obligatoria que falta o está vacía."""
+    """Lanza `FaltaVariable` con la primera obligatoria que falta o está vacía, y
+    `ClaveCorta` si la clave de sellado no alcanza el largo mínimo."""
     for nombre in OBLIGATORIAS:
         if not entorno.get(nombre):
             raise FaltaVariable(nombre)
+    if len(entorno["DOCUMENTOS_CLAVE_SELLADO"].encode()) < LARGO_MINIMO_CLAVE:
+        raise ClaveCorta("DOCUMENTOS_CLAVE_SELLADO")
     valor = {nombre: entorno.get(nombre) or por_omision
              for nombre, por_omision in POR_OMISION.items()}
     return Config(

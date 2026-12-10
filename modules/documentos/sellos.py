@@ -5,18 +5,20 @@ si se alteró o viene de otra clave. Cada sello dice de qué tipo es, y un tipo 
 vale como otro. El access token es un JWT HS256 que lleva sellado el refresh
 token del proveedor de identidad.
 
-Las dos claves, la de cifrado y la de firma, se derivan de `DOCUMENTOS_CLAVE_SELLADO`.
+Las dos claves, la de cifrado y la de firma, se derivan de `DOCUMENTOS_CLAVE_SELLADO`
+con HKDF-SHA256, cada una con su `info`.
 Todo el módulo lee la hora con `ahora()`, que los tests reemplazan.
 """
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import time
 
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 PEDIDO = "pedido"     # el pedido de Claude a /authorize, mientras dura el login
 CODIGO = "codigo"     # el código de autorización propio
@@ -35,7 +37,8 @@ def ahora() -> float:
 
 
 def _derivar(clave: str, uso: str) -> bytes:
-    return hashlib.sha256(("documentos/%s/" % uso).encode() + clave.encode()).digest()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=("documentos/%s" % uso).encode()).derive(clave.encode())
 
 
 class Sellos:
@@ -49,9 +52,12 @@ class Sellos:
         contenido = json.dumps({"tipo": tipo, "datos": datos, "vence": vence})
         return self._fernet.encrypt(contenido.encode()).decode()
 
-    def abrir(self, tipo: str, sello: str | None):
+    def abrir(self, tipo: str, sello):
+        """`sello` puede venir de un formulario: lo que no es texto no abre."""
+        if not isinstance(sello, str):
+            raise SelloInvalido("el sello no es texto")
         try:
-            contenido = json.loads(self._fernet.decrypt((sello or "").encode()))
+            contenido = json.loads(self._fernet.decrypt(sello.encode()))
         except InvalidToken:
             raise SelloInvalido("el sello no abre") from None
         if contenido["tipo"] != tipo:
