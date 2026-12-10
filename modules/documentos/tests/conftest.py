@@ -1,17 +1,24 @@
 """La costura de los tests del módulo Documentos.
 
 Los tests hablan MCP por HTTP (JSON-RPC sobre `POST /documentos/mcp`) con una
-app FastAPI que monta el módulo, como lo hace Claude. Se reemplazan los dos
-bordes: la sesión (`sesion.credencial`) y docs-api (`httpx.MockTransport`).
+app FastAPI que monta el módulo, como lo hace Claude. Se reemplazan los bordes:
+la sesión (`sesion.credencial`), docs-api (`httpx.MockTransport`), Google (un
+servidor HTTP de verdad en 127.0.0.1) y el reloj (`sellos.ahora`).
 """
 from __future__ import annotations
 
+import functools
 import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl
 from contextlib import asynccontextmanager
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -24,6 +31,11 @@ DOCS_API_URL = "http://docs-api.test"
 GOOGLE_CLIENT_ID = "cliente-de-pruebas.apps.googleusercontent.com"
 GOOGLE_SECRETO = "secreto-de-google-de-pruebas"  # noqa: secreto -- de mentira
 CLAVE_SELLADO = "clave-de-sellado-de-pruebas"  # noqa: secreto -- de mentira
+EMISOR = ORIGEN + "/documentos"
+SUB = "110000000000000001"
+EMAIL = "usuario@mtechsol.com"
+REFRESH_GOOGLE = "1//refresh-token-de-google-de-pruebas"  # noqa: secreto -- de mentira
+KID = "clave-de-pruebas"
 BEARER = "bearer-de-claude"
 ID_TOKEN = "id-token-de-google"  # noqa: secreto -- de mentira, lo entrega el doble de la sesión
 
@@ -118,6 +130,75 @@ def _credencial(bearer):
     return ID_TOKEN
 
 
+@functools.cache
+def clave_rsa(nombre="google"):
+    """Una clave RSA de prueba por nombre: la de Google y, para un test, otra."""
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class Google:
+    """El doble de Google: firma ID tokens RS256 con la hora de `sellos.ahora()`.
+    Anota cada pedido a su endpoint de token; el test le programa el usuario
+    (`datos`), la vida del ID token, la clave con que firma, si entrega refresh
+    token y una respuesta fija del endpoint de token (`respuesta`)."""
+
+    def __init__(self, url):
+        self.url = url
+        self.pedidos: list[dict] = []
+        self.id_tokens: list[str] = []
+        self.datos = {"iss": "https://accounts.google.com", "aud": GOOGLE_CLIENT_ID,
+                      "sub": SUB, "email": EMAIL, "email_verified": True}
+        self.vida = 3600
+        self.clave = clave_rsa()
+        self.con_refresh = True
+        self.respuesta: tuple[int, dict] | None = None
+
+    def id_token(self):
+        emitido = int(sellos.ahora())
+        token = jwt.encode(dict(self.datos, iat=emitido, exp=emitido + self.vida), self.clave,
+                           algorithm="RS256", headers={"kid": KID})
+        self.id_tokens.append(token)
+        return token
+
+    def token(self, form):
+        self.pedidos.append(form)
+        if self.respuesta:
+            return self.respuesta
+        cuerpo = {"access_token": "ya29.de-pruebas", "token_type": "Bearer",  # noqa: secreto
+                  "expires_in": 3599, "id_token": self.id_token()}
+        if form.get("grant_type") == "authorization_code" and self.con_refresh:
+            cuerpo["refresh_token"] = REFRESH_GOOGLE
+        return 200, cuerpo
+
+    def renovaciones(self):
+        return [p for p in self.pedidos if p.get("grant_type") == "refresh_token"]
+
+
+class _AtenderGoogle(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/certs":
+            return self._responder(404, {})
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(clave_rsa().public_key()))
+        self._responder(200, {"keys": [dict(jwk, kid=KID, use="sig", alg="RS256")]})
+
+    def do_POST(self):
+        if self.path != "/token":
+            return self._responder(404, {})
+        largo = int(self.headers.get("Content-Length") or 0)
+        self._responder(*self.server.google.token(dict(parse_qsl(self.rfile.read(largo).decode()))))
+
+    def _responder(self, codigo, cuerpo):
+        datos = json.dumps(cuerpo).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(datos)))
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def log_message(self, *args):
+        pass
+
+
 class Reloj:
     """Reemplaza `sellos.ahora`: la hora real del comienzo del test, más lo que se avanzó.
     Parte en un segundo entero, para que un vencimiento caiga justo en `avanzar`."""
@@ -145,12 +226,26 @@ def docs_api():
 
 
 @pytest.fixture
-def entorno(monkeypatch):
-    """Las variables obligatorias del módulo."""
+def google():
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), _AtenderGoogle)
+    servidor.google = Google("http://127.0.0.1:%d" % servidor.server_port)
+    # Con el intervalo por omisión (0,5 s), `shutdown` demora cada test medio segundo.
+    threading.Thread(target=servidor.serve_forever, args=(0.01,), daemon=True).start()
+    yield servidor.google
+    servidor.shutdown()
+    servidor.server_close()
+
+
+@pytest.fixture
+def entorno(monkeypatch, google):
+    """Las variables obligatorias del módulo y los endpoints del doble de Google."""
     for nombre, valor in {"DOCS_API_URL": DOCS_API_URL, "DOCUMENTOS_MCP_URL": MCP_URL,
                           "DOCS_GOOGLE_CLIENT_ID": GOOGLE_CLIENT_ID,
                           "DOCS_GOOGLE_CLIENT_SECRET": GOOGLE_SECRETO,
-                          "DOCUMENTOS_CLAVE_SELLADO": CLAVE_SELLADO}.items():
+                          "DOCUMENTOS_CLAVE_SELLADO": CLAVE_SELLADO,
+                          "DOCUMENTOS_GOOGLE_AUTH_URL": google.url + "/auth",
+                          "DOCUMENTOS_GOOGLE_TOKEN_URL": google.url + "/token",
+                          "DOCUMENTOS_GOOGLE_JWKS_URL": google.url + "/certs"}.items():
         monkeypatch.setenv(nombre, valor)
 
 

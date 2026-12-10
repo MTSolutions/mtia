@@ -5,10 +5,7 @@ import pytest
 
 from modules.documentos import sellos
 
-from .conftest import CLAVE_SELLADO, MCP_URL
-
-EMISOR = MCP_URL.rsplit("/", 1)[0]
-REFRESH_GOOGLE = "1//refresh-token-de-google-de-pruebas"  # noqa: secreto -- de mentira
+from .conftest import CLAVE_SELLADO, EMAIL, EMISOR, MCP_URL, REFRESH_GOOGLE, SUB
 
 
 @pytest.fixture
@@ -17,8 +14,7 @@ def s():
 
 
 def _access(s):
-    return s.emitir_access(EMISOR, MCP_URL, sub="110000000000000001",
-                           email="usuario@mtechsol.com", idp="google",
+    return s.emitir_access(EMISOR, MCP_URL, sub=SUB, email=EMAIL, idp="google",
                            refresh_idp=REFRESH_GOOGLE)
 
 
@@ -75,9 +71,9 @@ def test_el_sello_no_contiene_el_dato_en_claro_ni_en_base64(s):
 def test_el_access_token_trae_email_e_idp(s, reloj):
     datos = s.leer_access(_access(s), EMISOR, MCP_URL)
 
-    assert datos["email"] == "usuario@mtechsol.com"
+    assert datos["email"] == EMAIL
     assert datos["idp"] == "google"
-    assert datos["sub"] == "110000000000000001"
+    assert datos["sub"] == SUB
     assert datos["exp"] - datos["iat"] == 3600
     assert datos["refresh_idp"] == REFRESH_GOOGLE
 
@@ -92,7 +88,7 @@ def test_access_token_vencido_o_de_otra_audiencia_no_se_lee(s, reloj):
     with pytest.raises(sellos.SelloInvalido):
         sellos.Sellos("otra-clave").leer_access(token, EMISOR, MCP_URL)
     reloj.avanzar(3599)
-    assert s.leer_access(token, EMISOR, MCP_URL)["sub"] == "110000000000000001"
+    assert s.leer_access(token, EMISOR, MCP_URL)["sub"] == SUB
     reloj.avanzar(1)
     with pytest.raises(sellos.SelloInvalido):
         s.leer_access(token, EMISOR, MCP_URL)
