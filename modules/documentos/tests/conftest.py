@@ -7,12 +7,16 @@ servidor HTTP de verdad en 127.0.0.1) y el reloj (`sellos.ahora`).
 """
 from __future__ import annotations
 
+import base64
 import functools
+import hashlib
+import html
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 from contextlib import asynccontextmanager
 
 import httpx
@@ -36,6 +40,9 @@ SUB = "110000000000000001"
 EMAIL = "usuario@mtechsol.com"
 REFRESH_GOOGLE = "1//refresh-token-de-google-de-pruebas"  # noqa: secreto -- de mentira
 KID = "clave-de-pruebas"
+# Los valores por omisión del módulo: los del documento de metadatos de cliente de Claude.
+CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+CLAUDE_REDIRECT = "https://claude.ai/api/mcp/auth_callback"
 # La cabecera del 401: dice dónde están los metadatos del recurso (RFC 9728).
 WWW_AUTHENTICATE = ('Bearer resource_metadata="%s/.well-known/oauth-protected-resource'
                     '/documentos/mcp"' % ORIGEN)
@@ -202,6 +209,48 @@ class _AtenderGoogle(BaseHTTPRequestHandler):
         pass
 
 
+def query(respuesta):
+    """Los parámetros de la URL a la que redirige `respuesta`."""
+    return dict(parse_qsl(urlsplit(respuesta.headers["location"]).query))
+
+
+def sin_query(url):
+    return url.split("?", 1)[0]
+
+
+class Claude:
+    """Claude como cliente OAuth del conector. Cada paso del login se puede llamar suelto."""
+
+    def __init__(self, http):
+        self.http = http
+        self.verificador = "verificador-pkce-de-claude-con-mas-de-43-caracteres"
+        self.state = "state-de-claude"
+
+    def desafio(self):
+        digest = hashlib.sha256(self.verificador.encode()).digest()
+        return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+    def autorizar(self, **cambios):
+        """`GET /authorize`. Un cambio en None quita el parámetro."""
+        params = {"response_type": "code", "client_id": CLAUDE_CLIENT_ID,
+                  "redirect_uri": CLAUDE_REDIRECT, "code_challenge": self.desafio(),
+                  "code_challenge_method": "S256", "state": self.state, "resource": MCP_URL,
+                  "scope": "offline_access"}
+        params.update(cambios)
+        return self.http.get(EMISOR + "/authorize",
+                             params={k: v for k, v in params.items() if v is not None})
+
+    @staticmethod
+    def campos_ocultos(consentimiento):
+        return {nombre: html.unescape(valor) for nombre, valor in re.findall(
+            r'<input type="hidden" name="([^"]+)" value="([^"]*)">', consentimiento.text)}
+
+    def decidir(self, consentimiento, decision="aceptar", **cambios):
+        """Envía el formulario de la pantalla de consentimiento."""
+        campos = dict(self.campos_ocultos(consentimiento), decision=decision, **cambios)
+        return self.http.post(EMISOR + "/authorize", data=campos)
+
+
 class Reloj:
     """Reemplaza `sellos.ahora`: la hora real del comienzo del test, más lo que se avanzó.
     Parte en un segundo entero, para que un vencimiento caiga justo en `avanzar`."""
@@ -269,6 +318,16 @@ def app(entorno, monkeypatch, docs_api):
 
 
 @pytest.fixture
-def mcp(app):
-    with TestClient(app, base_url=ORIGEN) as http:
-        yield ClienteMcp(http)
+def http(app):
+    with TestClient(app, base_url=ORIGEN, follow_redirects=False) as http:
+        yield http
+
+
+@pytest.fixture
+def mcp(http):
+    return ClienteMcp(http)
+
+
+@pytest.fixture
+def claude(http):
+    return Claude(http)

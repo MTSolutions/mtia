@@ -20,6 +20,8 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from modules.documentos import config, oauth, sesion
+from modules.documentos.idp_google import Google
+from modules.documentos.sellos import Sellos
 from modules.documentos.docsapi import DocsApi
 
 log = logging.getLogger(__name__)
@@ -102,7 +104,7 @@ def montar(app: FastAPI, transport: httpx.AsyncBaseTransport | None = None
     except config.FaltaVariable as falta:
         _no_se_monta(falta.nombre)
         return None
-    oauth.registrar(app, ajustes)
+    oauth.registrar(app, ajustes, Sellos(ajustes.clave_sellado), Google(ajustes))
     servidor = crear_servidor(docs_api_url.rstrip("/"), transport)
     # El acceso lo controla la sesión, no el Host: un conector de claude.ai llega
     # con el nombre público del servidor, y el SDK sin configurar solo admite localhost.
