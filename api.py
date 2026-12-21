@@ -12,6 +12,7 @@ from modules.stopreason import load_model_artifacts, router as stopreason_router
 from modules.rag.router import router as rag_router
 from modules.plantagent.router import router as plantagent_router
 from modules.documentos import montar as montar_documentos
+from modules.logs import SinQuery
 
 
 @asynccontextmanager
@@ -57,6 +58,11 @@ async def lifespan(app: FastAPI):
     async with sesiones_documentos:
         yield
 
+
+# uvicorn configura su logging antes de importar este módulo: el filtro queda
+# puesto desde el primer pedido. No va en `basicConfig`: `uvicorn.access` no
+# propaga a la raíz.
+logging.getLogger("uvicorn.access").addFilter(SinQuery())
 
 app = FastAPI(title="MTIA - ML/AI Service", lifespan=lifespan)
 app.include_router(stopreason_router)
