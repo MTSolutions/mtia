@@ -293,3 +293,21 @@ async def test_linea_de_herramienta_lleva_login_herramienta_y_duracion(monkeypat
                   if r.getMessage().startswith(f"plantagent tool {tool} ")]
         assert "login=operador7" in line
         assert re.search(r" \d+\.\d{2}s$", line)
+
+
+async def test_la_pregunta_no_queda_en_el_log_de_la_app(monkeypatch, caplog):
+    ctx, _ = make_ctx(login="operador7")
+    script_chat_tools(monkeypatch, [{"content": "listo"}])
+    script_chat_stream(monkeypatch, ["ok"])
+    question = "¿OEE de la marca-de-prueba-9f3k hoy?"
+
+    with caplog.at_level(logging.INFO, logger=agent.logger.name):
+        await _collect(question, ctx)
+
+    assert "marca-de-prueba-9f3k" not in caplog.text
+    assert not any("marca-de-prueba-9f3k" in str(a)
+                   for r in caplog.records for a in (r.args or ()))
+    [line] = [r.getMessage() for r in caplog.records
+              if r.getMessage().startswith("plantagent question ")]
+    assert f"q_len={len(question)}" in line
+    assert "login=operador7" in line

@@ -91,9 +91,10 @@ async def run(question: str, ctx: ToolContext,
               history: list[dict] | None = None) -> AsyncIterator[tuple[str, dict]]:
     # Pista de auditoría en el log del servidor: la evidencia SSE de la UI es
     # efímera; sin esto un "¿de dónde salió esta cifra?" en QA no se puede
-    # reconstruir después.
-    logger.info("plantagent question client=%s plant_id=%s turns=%d q=%r",
-                ctx.client, ctx.plant_id, len(history or []) // 2, question)
+    # reconstruir después. La pregunta va por su largo, no por su texto ni un
+    # hash (el de una pregunta corta se adivina con un diccionario).
+    logger.info("plantagent question client=%s plant_id=%s login=%s turns=%d q_len=%d",
+                ctx.client, ctx.plant_id, ctx.login, len(history or []) // 2, len(question))
     # `history` carries prior prose exchanges (memory.py); only the current
     # question gets the topology framing — repeating it per turn would burn
     # NUM_CTX on identical boilerplate.
