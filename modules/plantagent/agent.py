@@ -147,15 +147,17 @@ async def run(question: str, ctx: ToolContext,
                     result = tools.dispatch(name, args, ctx)
                     dt = time.monotonic() - t0
                     tools_s += dt
-                    logger.info("plantagent tool %s args=%s period=%s %.2fs",
-                                name, args, result.get("period"), dt)
+                    logger.info("plantagent tool %s login=%s args=%s period=%s %.2fs",
+                                name, ctx.login, args, result.get("period"), dt)
                     yield schemas.EVENT_TOOL, {
                         "name": name, "args": args, "period": result.get("period"),
                         "elapsed": round(dt, 2)}
                 except tools.ToolError as e:
-                    tools_s += time.monotonic() - t0
+                    dt = time.monotonic() - t0
+                    tools_s += dt
                     result = {"error": str(e)}
-                    logger.warning("plantagent tool %s args=%s error=%s", name, args, e)
+                    logger.warning("plantagent tool %s login=%s args=%s error=%s %.2fs",
+                                   name, ctx.login, args, e, dt)
                     yield schemas.EVENT_TOOL, {"name": name, "args": args, "error": str(e)}
                 except Exception:  # unexpected — never crash the stream over one tool
                     result = {"error": "error interno al ejecutar la herramienta"}

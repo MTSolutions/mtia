@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import re
 
 from modules.plantagent import agent
 from modules.plantagent.tools import ToolContext
@@ -11,7 +13,7 @@ UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 6, 3, 12, 0, tzinfo=UTC)
 
 
-def make_ctx(device_ids=(1079,), mtapi_result=0.87):
+def make_ctx(device_ids=(1079,), mtapi_result=0.87, login=None):
     calls = []
 
     def _mtapi(fn, client, *args):
@@ -21,7 +23,7 @@ def make_ctx(device_ids=(1079,), mtapi_result=0.87):
     ctx = ToolContext(
         client="degasa", plant_id=7,
         devices=[{"id": d, "name": None} for d in device_ids],
-        now=NOW, tz="America/Santiago", mtapi_call=_mtapi,
+        now=NOW, tz="America/Santiago", mtapi_call=_mtapi, login=login,
     )
     ctx_calls = calls  # expose for assertions
     return ctx, ctx_calls
@@ -270,3 +272,24 @@ async def test_final_round_gets_prose_instruction(monkeypatch):
 
     last = seen["messages"][-1]
     assert last["role"] == "system" and "prosa" in last["content"]
+
+
+async def test_linea_de_herramienta_lleva_login_herramienta_y_duracion(monkeypatch, caplog):
+    ctx, _ = make_ctx(login="operador7")
+    script_chat_tools(monkeypatch, [
+        {"tool_calls": [
+            _oee_call(1079)["tool_calls"][0],
+            # Sin period_b: compare_periods termina en ToolError.
+            {"function": {"name": "compare_periods",
+                          "arguments": {"node": "1079", "period_a": "hoy"}}}]},
+        {"content": "listo"}])
+    script_chat_stream(monkeypatch, ["ok"])
+
+    with caplog.at_level(logging.INFO, logger=agent.logger.name):
+        await _collect("¿OEE de hoy?", ctx)
+
+    for tool in ("oee", "compare_periods"):
+        [line] = [r.getMessage() for r in caplog.records
+                  if r.getMessage().startswith(f"plantagent tool {tool} ")]
+        assert "login=operador7" in line
+        assert re.search(r" \d+\.\d{2}s$", line)
