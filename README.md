@@ -276,6 +276,14 @@ traza de auditoría de cada cifra), `token` (`{text}`), `done` (`{}`), `error`
 (`{message}`). Códigos: `401` sin/JWT inválido, `403` `client` no coincide,
 `404` `plant_id` ajeno al cliente, `503` mtapi2 no disponible.
 
+Log del servidor: por cada consulta, el log de la app (nivel INFO) registra
+quién preguntó (el `login` del JWT) y el largo de la pregunta (`q_len`), nunca
+su texto; por cada herramienta, una línea `plantagent tool <herramienta>` con el
+`login` y la duración, también si termina en error. El access log de uvicorn
+escribe la ruta sin su query, así que no guarda las preguntas
+(`/plantagent/chat`, `/rag/chat`) ni el `code` y el `state` del callback de
+Google.
+
 ### Catálogo de herramientas
 
 El agente trabaja **por nombre** y casi todas las herramientas aceptan un
