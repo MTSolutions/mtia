@@ -954,6 +954,7 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "click" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "joblib" },
@@ -983,6 +984,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "click" },
+    { name = "cryptography", specifier = ">=42" },
     { name = "fastapi" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "joblib" },
