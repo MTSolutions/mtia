@@ -23,6 +23,8 @@ dependencies = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "reportlab>=4.0",  # test-only: synthesize PDFs in ingest tests
+    # Documentos: servidor MCP del conector de claude.ai
+    "mcp>=2.3,<3",
 ]
 
 [project.scripts]
@@ -30,7 +32,8 @@ stopreason = "modules.stopreason.pipeline:cli"
 
 [tool.setuptools]
 py-modules = ["api"]
-packages = ["modules", "modules.stopreason", "modules.rag", "modules.plantagent"]
+packages = ["modules", "modules.stopreason", "modules.rag", "modules.plantagent",
+            "modules.documentos"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -2,7 +2,7 @@
 
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from modules.stopreason import load_model_artifacts, router as stopreason_router
 from modules.rag.router import router as rag_router
 from modules.plantagent.router import router as plantagent_router
+from modules.documentos import montar as montar_documentos
 
 
 @asynccontextmanager
@@ -50,13 +51,18 @@ async def lifespan(app: FastAPI):
 
     app.state.client_models = client_models
     print(f"Clients loaded: {list(client_models.keys())}")
-    yield
+
+    # Sin DOCS_API_URL el módulo Documentos no se montó y no hay sesiones que abrir.
+    sesiones_documentos = documentos.session_manager.run() if documentos else nullcontext()
+    async with sesiones_documentos:
+        yield
 
 
 app = FastAPI(title="MTIA - ML/AI Service", lifespan=lifespan)
 app.include_router(stopreason_router)
 app.include_router(rag_router)
 app.include_router(plantagent_router)
+documentos = montar_documentos(app)
 
 
 @app.get("/health")

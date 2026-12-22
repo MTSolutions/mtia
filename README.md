@@ -13,6 +13,7 @@ mtia/
 │       ├── router.py               # Endpoints FastAPI (POST /predict, GET /health)
 │       ├── models/cic/             # Artefactos del modelo entrenado
 │       └── data/                   # Datos de entrenamiento extraídos
+│   └── documentos/                 # Conector MCP del portal Documentos (POST /documentos/mcp)
 ├── Dockerfile
 └── pyproject.toml
 ```
@@ -24,6 +25,7 @@ mtia/
 | GET | `/health` | Chequeo de salud del servicio |
 | GET | `/stopreason/health` | Salud del módulo stop-reason |
 | POST | `/stopreason/predict` | Predecir top-k razones de detención |
+| POST | `/documentos/mcp` | Servidor MCP del conector Documentos (ver «Módulo Documentos — conector MCP») |
 
 ### Request de predicción
 
@@ -400,3 +402,52 @@ herramientas, loop de tool-calling, auth y forma del SSE.
 | `503` en `/plantagent/chat` | mtapi2 no responde. Verificar el contenedor `mtapi2`. |
 | "no encontré '<nombre>'" | El nodo no existe o el nombre no coincide; el error lista los disponibles. Probá con el nombre exacto del equipo/línea/sección. |
 | Respuestas con tool-calling poco fiables | `gemma4:e4b` es débil; usar `gemma4:12b` (`LLM_MODEL=gemma4:12b`, Ollama ≥ 0.30.4). |
+
+
+## Módulo Documentos — conector MCP
+
+Servidor MCP remoto para un conector de claude.ai. Pide a docs-api, el backend
+del portal Documentos, la URL de subida de un solo uso en nombre del usuario
+del chat, y consulta si un documento ya existe. Así el skill que arma el zip de
+un documento en claude.ai lo puede subir sin tener la sesión de Google del
+usuario.
+
+### Endpoint
+
+`POST /documentos/mcp`: transporte streamable HTTP, sin sesiones MCP y con
+respuestas JSON. Todo pedido, también `initialize` y `tools/list`, pasa antes
+por la sesión del conector (`modules/documentos/sesion.py`), que cambia el
+Bearer que manda Claude por el ID token de Google del usuario. Sin Bearer, con
+otro esquema o con un Bearer que la sesión rechaza, la respuesta es `401` con
+`WWW-Authenticate: Bearer`. A docs-api solo va el ID token, nunca el Bearer de
+Claude.
+
+**El inicio de sesión del conector llega en la issue siguiente del proyecto.**
+Hasta entonces la sesión rechaza todo Bearer: todo pedido recibe `401`.
+
+### Variables de entorno
+
+| Var | Uso |
+|---|---|
+| `DOCS_API_URL` | URL base de docs-api, sin barra final (`http://docs-api:8210` en un workspace). Sin ella el módulo no se monta: `/documentos/mcp` responde `404` y el log trae un error que la nombra; el resto de mtia arranca igual |
+
+### Herramientas
+
+| Herramienta | Entrada | Resultado |
+|---|---|---|
+| `crear_subida` | `slug`; `base` opcional (sin ella docs-api usa su colección por omisión) | `url`, `expires_at`, `coleccion` y `stem` que respondió `POST /docs/subidas` |
+| `consultar_documento` | `slug` y `base` | `existe`, `coleccion`, `stem`, `ultima_version` y `url` (del portal), con `GET /docs/{base}/{slug}`. Si no existe: `existe` en `false` y lo demás en `null`, sin error |
+
+Un `401` o `403` de docs-api es el error «El usuario no puede subir documentos
+al portal Documentos.». Otro código, o docs-api sin responder (timeout de 15 s),
+es un error que dice que el portal rechazó el pedido o no respondió; con un
+`400` de `crear_subida` incluye el `detail` de docs-api.
+
+### Tests
+
+```bash
+docker compose exec -T -w /app mtia python -m pytest -q modules/documentos/tests/
+```
+
+Los tests hablan MCP por HTTP con `/documentos/mcp` y reemplazan la sesión
+(`sesion.credencial`) y docs-api (`httpx.MockTransport`): sin red.
