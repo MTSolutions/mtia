@@ -91,9 +91,10 @@ async def run(question: str, ctx: ToolContext,
               history: list[dict] | None = None) -> AsyncIterator[tuple[str, dict]]:
     # Pista de auditoría en el log del servidor: la evidencia SSE de la UI es
     # efímera; sin esto un "¿de dónde salió esta cifra?" en QA no se puede
-    # reconstruir después.
-    logger.info("plantagent question client=%s plant_id=%s turns=%d q=%r",
-                ctx.client, ctx.plant_id, len(history or []) // 2, question)
+    # reconstruir después. La pregunta va por su largo, no por su texto ni un
+    # hash (el de una pregunta corta se adivina con un diccionario).
+    logger.info("plantagent question client=%s plant_id=%s login=%s turns=%d q_len=%d",
+                ctx.client, ctx.plant_id, ctx.login, len(history or []) // 2, len(question))
     # `history` carries prior prose exchanges (memory.py); only the current
     # question gets the topology framing — repeating it per turn would burn
     # NUM_CTX on identical boilerplate.
@@ -147,15 +148,17 @@ async def run(question: str, ctx: ToolContext,
                     result = tools.dispatch(name, args, ctx)
                     dt = time.monotonic() - t0
                     tools_s += dt
-                    logger.info("plantagent tool %s args=%s period=%s %.2fs",
-                                name, args, result.get("period"), dt)
+                    logger.info("plantagent tool %s login=%s args=%s period=%s %.2fs",
+                                name, ctx.login, args, result.get("period"), dt)
                     yield schemas.EVENT_TOOL, {
                         "name": name, "args": args, "period": result.get("period"),
                         "elapsed": round(dt, 2)}
                 except tools.ToolError as e:
-                    tools_s += time.monotonic() - t0
+                    dt = time.monotonic() - t0
+                    tools_s += dt
                     result = {"error": str(e)}
-                    logger.warning("plantagent tool %s args=%s error=%s", name, args, e)
+                    logger.warning("plantagent tool %s login=%s args=%s error=%s %.2fs",
+                                   name, ctx.login, args, e, dt)
                     yield schemas.EVENT_TOOL, {"name": name, "args": args, "error": str(e)}
                 except Exception:  # unexpected — never crash the stream over one tool
                     result = {"error": "error interno al ejecutar la herramienta"}

@@ -62,6 +62,7 @@ async def chat(
         tz=DEFAULT_TZ,
         plant_name=tree.get("name") or plant.get("name"),
         tree=tree,
+        login=claims.login,
     )
 
     # Memory key carries the JWT identity: a guessed conversation_id from

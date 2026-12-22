@@ -173,3 +173,23 @@ def test_chat_streams_tool_token_done(client):
     assert tool_payload["name"] == "oee"
     tokens = "".join(p["text"] for n, p in events if n == "token")
     assert tokens == "El OEE es 87%."
+
+
+def test_chat_passes_jwt_login_to_the_agent(client, monkeypatch):
+    from modules.plantagent import agent
+
+    seen = []
+    real_run = agent.run
+
+    async def spy_run(question, ctx, history=None):
+        seen.append(ctx.login)
+        async for ev in real_run(question, ctx, history=history):
+            yield ev
+
+    monkeypatch.setattr(agent, "run", spy_run)
+
+    r = client.post("/plantagent/chat",
+                    params={"client": "degasa", "plant_id": 7, "question": "¿OEE?"},
+                    headers={"Authorization": f"JWT {_token(login='operador7')}"})
+    assert r.status_code == 200
+    assert seen == ["operador7"]

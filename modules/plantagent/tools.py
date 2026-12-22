@@ -38,6 +38,7 @@ class ToolContext:
     tz: str                   # IANA timezone of the plant
     plant_name: str | None = None
     tree: dict = field(default_factory=dict)   # named config tree (devtree_named)
+    login: str | None = None  # JWT user, for the audit log
     # Resolved to mtapi.call at call time when None, so it stays patchable and
     # tests can inject a stub.
     mtapi_call: Callable | None = None
